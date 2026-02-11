@@ -152,6 +152,22 @@ class SpeculativeConfig:
     tokens with estimated probability (based on frequency counts) greater than
     or equal to this value."""
 
+    # FLy (Training-Free Loosely Speculative Decoding) configuration
+    fly_enabled: bool = False
+    """Enable FLy verification strategy. When enabled, mismatched draft tokens
+    may be accepted if the target distribution has high entropy and subsequent
+    tokens continue to match (no self-correction). See arXiv:2511.22972."""
+
+    fly_entropy_threshold: float = Field(default=0.3, ge=0.0, le=1.0)
+    """Normalized entropy threshold (theta) for the FLy entropy gate. At a
+    mismatch, if the target's normalized entropy is below this value, reject
+    immediately (standard SPD). Otherwise, defer to the window check."""
+
+    fly_window_size: int = Field(default=6, ge=1)
+    """Deferred window size (W) for FLy verification. After a high-entropy
+    mismatch, monitor the next W draft tokens. If all match the target, accept
+    the mismatched token. Otherwise, reject."""
+
     def compute_hash(self) -> str:
         """
         WARNING: Whenever a new field is added to this config,
@@ -676,6 +692,13 @@ class SpeculativeConfig:
                 f"Eagle3 is only supported for {eagle3_target_supported} models. "  # noqa: E501
                 f"Got {self.target_model_config.hf_text_config.model_type=}"
             )
+        if self.fly_enabled and self.method in ("ngram", "suffix"):
+            logger.warning(
+                "FLy verification is enabled but method '%s' does not use "
+                "RejectionSampler. FLy will have no effect.",
+                self.method,
+            )
+
         self.verify_equal_vocab_size_if_draft_model()
         return self
 

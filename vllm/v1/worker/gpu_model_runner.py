@@ -470,7 +470,15 @@ class GPUModelRunner(
                     "Unknown speculative decoding method: "
                     f"{self.speculative_config.method}"
                 )
-            self.rejection_sampler = RejectionSampler(self.sampler)
+            self.rejection_sampler = RejectionSampler(
+                self.sampler,
+                fly_enabled=getattr(
+                    self.speculative_config, 'fly_enabled', False),
+                fly_entropy_threshold=getattr(
+                    self.speculative_config, 'fly_entropy_threshold', 0.3),
+                fly_window_size=getattr(
+                    self.speculative_config, 'fly_window_size', 6),
+            )
 
         self.num_spec_tokens = 0
         if self.speculative_config:

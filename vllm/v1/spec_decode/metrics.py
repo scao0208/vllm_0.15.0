@@ -28,6 +28,12 @@ class SpecDecodingStats:
     num_accepted_tokens: int = 0
     num_accepted_tokens_per_pos: list[int] = field(default_factory=list)
 
+    # FLy-specific counters
+    num_fly_deferred: int = 0
+    num_fly_accepted: int = 0
+    num_fly_rejected: int = 0
+    num_fly_gate_rejections: int = 0
+
     @classmethod
     def new(cls, num_spec_tokens: int) -> "SpecDecodingStats":
         return cls(
@@ -60,6 +66,10 @@ class SpecDecodingLogging:
         self.num_draft_tokens: list[int] = []
         self.num_accepted_tokens: list[int] = []
         self.accepted_tokens_per_pos_lists: list[list[int]] = []
+        self.num_fly_deferred: list[int] = []
+        self.num_fly_accepted: list[int] = []
+        self.num_fly_rejected: list[int] = []
+        self.num_fly_gate_rejections: list[int] = []
         self.last_log_time = time.monotonic()
 
     def observe(self, spec_decoding_stats: SpecDecodingStats):
@@ -68,6 +78,12 @@ class SpecDecodingLogging:
         self.num_accepted_tokens.append(spec_decoding_stats.num_accepted_tokens)
         self.accepted_tokens_per_pos_lists.append(
             spec_decoding_stats.num_accepted_tokens_per_pos
+        )
+        self.num_fly_deferred.append(spec_decoding_stats.num_fly_deferred)
+        self.num_fly_accepted.append(spec_decoding_stats.num_fly_accepted)
+        self.num_fly_rejected.append(spec_decoding_stats.num_fly_rejected)
+        self.num_fly_gate_rejections.append(
+            spec_decoding_stats.num_fly_gate_rejections
         )
 
     def log(self, log_fn=logger.info):
@@ -114,6 +130,25 @@ class SpecDecodingLogging:
             rates_str,
             draft_acceptance_rate,
         )
+
+        # Log FLy stats if any deferred decisions were made
+        fly_deferred = int(np.sum(self.num_fly_deferred))
+        if fly_deferred > 0:
+            fly_accepted = int(np.sum(self.num_fly_accepted))
+            fly_rejected = int(np.sum(self.num_fly_rejected))
+            fly_gate = int(np.sum(self.num_fly_gate_rejections))
+            log_fn(
+                "FLy metrics: "
+                "Deferred: %d, "
+                "Deferred accepted: %d, "
+                "Deferred rejected: %d, "
+                "Entropy gate rejections: %d",
+                fly_deferred,
+                fly_accepted,
+                fly_rejected,
+                fly_gate,
+            )
+
         self.reset()
 
 

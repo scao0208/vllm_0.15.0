@@ -49,12 +49,32 @@ class RejectionSampler(nn.Module):
         output tokens = accepted tokens + recovered tokens + bonus tokens
     """
 
-    def __init__(self, sampler: Sampler):
+    def __init__(
+        self,
+        sampler: Sampler,
+        fly_enabled: bool = False,
+        fly_entropy_threshold: float = 0.3,
+        fly_window_size: int = 6,
+    ):
         super().__init__()
         self.sampler = sampler
         logprobs_mode = self.sampler.logprobs_mode
         self.is_processed_logprobs_mode = logprobs_mode.startswith("processed")
         self.is_logits_logprobs_mode = logprobs_mode.endswith("logits")
+
+        # FLy verification config
+        self.fly_enabled = fly_enabled
+        self.fly_entropy_threshold = fly_entropy_threshold
+        self.fly_window_size = fly_window_size
+        if fly_enabled:
+            from vllm.v1.sample.fly_verification import FLyStats
+
+            self.fly_stats = FLyStats()
+            logger.info(
+                "FLy verification enabled (theta=%.2f, W=%d)",
+                fly_entropy_threshold,
+                fly_window_size,
+            )
 
     def forward(
         self,
@@ -139,16 +159,31 @@ class RejectionSampler(nn.Module):
         # Compute probability distribution from target logits.
         target_probs = target_logits.softmax(dim=-1, dtype=torch.float32)
 
-        output_token_ids = rejection_sample(
-            metadata.draft_token_ids,
-            metadata.num_draft_tokens,
-            metadata.max_spec_len,
-            metadata.cu_num_draft_tokens,
-            draft_probs,
-            target_probs,
-            bonus_token_ids,
-            sampling_metadata,
-        )
+        if self.fly_enabled:
+            output_token_ids = fly_rejection_sample(
+                metadata.draft_token_ids,
+                metadata.num_draft_tokens,
+                metadata.max_spec_len,
+                metadata.cu_num_draft_tokens,
+                draft_probs,
+                target_probs,
+                bonus_token_ids,
+                sampling_metadata,
+                self.fly_entropy_threshold,
+                self.fly_window_size,
+                self.fly_stats,
+            )
+        else:
+            output_token_ids = rejection_sample(
+                metadata.draft_token_ids,
+                metadata.num_draft_tokens,
+                metadata.max_spec_len,
+                metadata.cu_num_draft_tokens,
+                draft_probs,
+                target_probs,
+                bonus_token_ids,
+                sampling_metadata,
+            )
 
         logprobs_tensors = None
         if sampling_metadata.max_num_logprobs is not None:
@@ -436,6 +471,118 @@ def rejection_sample(
         max_spec_len,
         vocab_size,
         NO_DRAFT_PROBS=draft_probs is None,
+    )
+    return output_token_ids
+
+
+def fly_rejection_sample(
+    # [num_tokens]
+    draft_token_ids: torch.Tensor,
+    # [batch_size]
+    num_draft_tokens: list[int],
+    max_spec_len: int,
+    # [batch_size]
+    cu_num_draft_tokens: torch.Tensor,
+    # [num_tokens, vocab_size]
+    draft_probs: torch.Tensor | None,
+    # [num_tokens, vocab_size]
+    target_probs: torch.Tensor,
+    # [batch_size, 1]
+    bonus_token_ids: torch.Tensor,
+    sampling_metadata: SamplingMetadata,
+    theta: float,
+    window_size: int,
+    stats: "FLyStats | None" = None,
+) -> torch.Tensor:
+    """FLy-enhanced rejection sampling.
+
+    Same interface as rejection_sample() but uses FLy's two-tier verification
+    (entropy gate + deferred window) instead of Triton kernels.
+    """
+    from vllm.v1.sample.fly_verification import (
+        fly_verify_greedy,
+        fly_verify_random,
+    )
+
+    assert draft_token_ids.ndim == 1
+    assert draft_probs is None or draft_probs.ndim == 2
+    assert cu_num_draft_tokens.ndim == 1
+    assert target_probs.ndim == 2
+
+    batch_size = len(num_draft_tokens)
+    num_tokens = draft_token_ids.shape[0]
+    vocab_size = target_probs.shape[-1]
+    device = target_probs.device
+    assert target_probs.shape == (num_tokens, vocab_size)
+
+    # Create output buffer.
+    output_token_ids = torch.full(
+        (batch_size, max_spec_len + 1),
+        PLACEHOLDER_TOKEN_ID,
+        dtype=torch.int32,
+        device=device,
+    )
+
+    if sampling_metadata.all_greedy:
+        is_greedy = None
+    else:
+        is_greedy = sampling_metadata.temperature == GREEDY_TEMPERATURE
+
+    if not sampling_metadata.all_random:
+        target_argmax = target_probs.argmax(dim=-1)
+        fly_verify_greedy(
+            draft_token_ids,
+            num_draft_tokens,
+            cu_num_draft_tokens,
+            target_probs,
+            target_argmax,
+            bonus_token_ids,
+            max_spec_len,
+            theta,
+            window_size,
+            output_token_ids,
+            is_greedy,
+            stats,
+        )
+        if sampling_metadata.all_greedy:
+            return output_token_ids
+
+    # Generate uniform probabilities for rejection sampling.
+    uniform_probs = generate_uniform_probs(
+        num_tokens,
+        num_draft_tokens,
+        sampling_metadata.generators,
+        device,
+    )
+
+    # Sample recovered tokens for each position.
+    recovered_token_ids = sample_recovered_tokens(
+        max_spec_len,
+        num_draft_tokens,
+        cu_num_draft_tokens,
+        draft_token_ids,
+        draft_probs,
+        target_probs,
+        sampling_metadata,
+        device,
+    )
+
+    fly_verify_random(
+        draft_token_ids,
+        num_draft_tokens,
+        cu_num_draft_tokens,
+        draft_probs,
+        target_probs,
+        bonus_token_ids,
+        recovered_token_ids,
+        uniform_probs,
+        max_spec_len,
+        vocab_size,
+        theta,
+        window_size,
+        output_token_ids,
+        is_greedy,
+        stats,
     )
     return output_token_ids
 

@@ -131,6 +131,12 @@ class GPUModelRunner(LoRAModelRunnerMixin):
             self.structured_outputs_event = None
 
         if self.speculative_config is not None:
+            if getattr(self.speculative_config, 'fly_enabled', False):
+                logger.warning(
+                    "FLy verification is not supported with the V2 model "
+                    "runner (requires full target_probs from "
+                    "RejectionSampler). FLy will be ignored."
+                )
             self.do_spec_decode = True
             self.num_speculative_steps = self.speculative_config.num_speculative_tokens
             self.speculator = init_speculator(self.vllm_config, self.device)
